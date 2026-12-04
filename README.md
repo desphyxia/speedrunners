@@ -5,7 +5,8 @@ neon city. The camera follows whoever is in front. Fall off the left edge of the
 screen and you lose the round. First to N points wins.
 
 Plain HTML5 + JavaScript. No install, no build step, no internet needed.
-Open `index.html` in Chrome or Edge.
+Open `index.html` in Chrome or Edge, or play it online at
+https://desphyxia.github.io/speedrunners/ (connect the controllers first).
 
 ## Controls (PS4 controller)
 

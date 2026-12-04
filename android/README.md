@@ -15,9 +15,10 @@ installing a new APK.
 3. Let it install apps: Settings → Apps → Security & restrictions → Unknown
    sources → turn on **Downloader**. (On some TVs you first enable developer
    options: Settings → System → About → click *Android TV OS build* 7 times.)
-4. Open Downloader and enter
-   `github.com/desphyxia/speedrunners/releases/latest/download/dash-duel-tv.apk`.
-   It downloads the app; choose **Install**, then **Open**.
+4. Open Downloader and enter `desphyxia.github.io/speedrunners/tv` (or the
+   full link `github.com/desphyxia/speedrunners/releases/latest/download/dash-duel-tv.apk`).
+   It downloads the app; choose **Install**, then **Open**. If the download
+   doesn't start by itself, press OK on **Download the APK**.
 5. Dash Duel now has a banner under Apps on the home screen. Move it to your
    favourites row if you like.
 
