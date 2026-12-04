@@ -1,0 +1,56 @@
+# Publishes the site on GitHub Pages (desphyxia.github.io/speedrunners):
+#   /          the game, playable in a browser
+#   /tv        short link for the TV's Downloader app
+#   /tv.apk    the latest Android TV app, copied from the latest release
+# Runs on every push to main, and again after the TV app workflow publishes a
+# new APK, so tv.apk is always the newest build.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ['TV app']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Assemble site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p _site
+          cp -r index.html js tv _site/
+          touch _site/.nojekyll
+          if gh release download --repo "$GITHUB_REPOSITORY" --pattern dash-duel-tv.apk --dir _site; then
+            mv _site/dash-duel-tv.apk _site/tv.apk
+          else
+            echo "::warning::No released TV app yet; /tv.apk won't exist."
+          fi
+          ls -la _site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
