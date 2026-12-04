@@ -1,0 +1,75 @@
+# Builds the Android TV app (android/), which bundles the game.
+# Pull requests: the APK is attached to the run for testing.
+# Pushes to main: the APK is also published as the latest GitHub release, at
+#   https://github.com/desphyxia/speedrunners/releases/latest/download/dash-duel-tv.apk
+name: TV app
+
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', 'js/**', 'index.html', '.github/workflows/tv-app.yml']
+  pull_request:
+    paths: ['android/**', 'js/**', 'index.html', '.github/workflows/tv-app.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      # The app's fixed signing key, so a new build installs over the old one.
+      # Optional: without these secrets the build uses a throwaway key, and the
+      # old app has to be uninstalled before installing a new build.
+      - name: Signing key
+        env:
+          KEY_B64: ${{ secrets.TV_KEYSTORE_B64 }}
+          KEY_PW: ${{ secrets.TV_KEYSTORE_PASSWORD }}
+        if: github.event_name != 'pull_request'
+        run: |
+          if [ -n "$KEY_B64" ] && [ -n "$KEY_PW" ]; then
+            printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/tv.keystore"
+            echo "TV_KEYSTORE=$RUNNER_TEMP/tv.keystore" >> "$GITHUB_ENV"
+            echo "TV_KEYSTORE_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
+            echo "SIGNED_FIXED=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No TV_KEYSTORE_B64 / TV_KEYSTORE_PASSWORD secrets: signing with a throwaway key."
+          fi
+
+      - name: Build
+        working-directory: android
+        env:
+          TV_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          gradle --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../dash-duel-tv.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dash-duel-tv
+          path: dash-duel-tv.apk
+
+      - name: Publish release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$SIGNED_FIXED" = 1 ]; then
+            note="Install over the previous version."
+          else
+            note="Signed with a one-off key: uninstall the old Dash Duel from the TV before installing this one."
+          fi
+          gh release create "tv-${{ github.run_number }}" dash-duel-tv.apk \
+            --title "Dash Duel TV build ${{ github.run_number }}" \
+            --notes "Android TV app for commit ${GITHUB_SHA::7}. $note" \
+            --latest

@@ -1,0 +1,66 @@
+// Dash Duel for Android TV / Google TV: a full-screen browser view of the game,
+// which is bundled inside the APK (works offline), and forwards game-controller
+// input to it. No libraries.
+plugins {
+    id "com.android.application"
+}
+
+// Copy the game (index.html + js/ from the repo root) into the APK's assets.
+def gameAssets = layout.buildDirectory.dir("generated/game-assets")
+def copyGame = tasks.register("copyGame", Copy) {
+    from(rootProject.file("..")) {
+        include "index.html", "js/**"
+    }
+    into gameAssets.map { it.dir("game") }
+}
+
+android {
+    namespace "com.desphyxia.dashduel.tv"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.desphyxia.dashduel.tv"
+        minSdk 24
+        targetSdk 34
+        // CI passes its run number so every build installs over the last one.
+        versionCode((System.getenv("TV_VERSION_CODE") ?: "1") as int)
+        versionName "1." + (System.getenv("TV_VERSION_CODE") ?: "0")
+    }
+
+    sourceSets {
+        main.assets.srcDirs += gameAssets
+    }
+
+    // Released builds are signed with the app's fixed key (TV_KEYSTORE, kept
+    // out of the repo as a GitHub secret) so a new build installs over the old
+    // one. Without it (pull requests, local builds) a throwaway debug key.
+    def keystore = System.getenv("TV_KEYSTORE")
+    signingConfigs {
+        if (keystore) {
+            sideload {
+                storeFile file(keystore)
+                storePassword System.getenv("TV_KEYSTORE_PASSWORD")
+                keyAlias "dashduel"
+                keyPassword System.getenv("TV_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keystore ? signingConfigs.sideload : signingConfigs.debug
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+}
+
+tasks.named("preBuild") { dependsOn copyGame }

@@ -27,6 +27,23 @@ class Game {
     this.level = new Level(1234);
     this.lobbyRunners = [new Player(0, null), new Player(1, null)];
     this.lobbyRunners.forEach(p => { p.onGround = true; p.vx = RUN; });
+    this.tv = IS_TV_APP;
+    ddPad.back = () => this.remoteBack();
+    ddPad.suspend = () => {
+      if (this.state === 'countdown' || this.state === 'play') { this.pausedFrom = this.state; this.state = 'pause'; }
+      this.audio.updateMusic(false);
+    };
+  }
+
+  // TV remote's Back: one step back. Returns false in the lobby (the app closes).
+  remoteBack() {
+    switch (this.state) {
+      case 'lobby': return false;
+      case 'countdown': case 'play': case 'roundEnd':
+        this.pausedFrom = this.state;
+        this.state = 'pause'; this.sfx('menu'); return true;
+      default: this.quitToLobby(); this.sfx('menu'); return true;
+    }
   }
 
   // ---------- helpers used by players ----------
@@ -727,7 +744,9 @@ class Game {
     }
     ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.font = `600 14px ${FONT}`;
     ctx.fillText('✕ Jump / wall-jump    R1 Grapple (hold)    ↓ or ○ Slide    □ Use item    OPTIONS Pause', VW / 2, 488);
-    ctx.fillText(`□ toggle music (${this.audio.musicOn ? 'on' : 'off'})    ·    Keyboard: WASD+Space/F/G  or  Arrows+K/L/J, Enter`, VW / 2, 512);
+    ctx.fillText(this.tv
+      ? `□ toggle music (${this.audio.musicOn ? 'on' : 'off'})    ·    Remote's Back exits`
+      : `□ toggle music (${this.audio.musicOn ? 'on' : 'off'})    ·    Keyboard: WASD+Space/F/G  or  Arrows+K/L/J, Enter`, VW / 2, 512);
   }
 
   drawBanner(ctx, text, color, a) {

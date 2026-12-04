@@ -38,6 +38,11 @@ Yellow boost pads, gaps, platform hops, wall-jump chimneys, slide tunnels,
 grapple pits and long grapple-swing ceilings. After 30 seconds **sudden death**
 starts: a red wall creeps in from the left and shrinks the screen until someone drops out.
 
+## Playing on a Google TV / Android TV (no PC)
+
+There's an Android TV app in `android/`: install the APK on the TV, pair both
+PS4 controllers with the TV, and play. See `android/README.md`.
+
 ## Playing on the TV with Steam Link
 
 1. Put this folder on the PC that runs Steam, e.g. `C:\Games\dash-duel\`.
@@ -59,8 +64,10 @@ starts: a red wall creeps in from the left and shrinks the screen until someone 
 ### Controller tips
 - Steam Input normally presents PS4 pads to the game as standard gamepads. That
   works out of the box.
-- If a controller doesn't respond or one pad shows up twice: Properties →
-  **Controller** → set *Disable Steam Input*. Chrome reads DualShock 4 controllers natively.
+- Controllers paired to the TV / Steam Link device only reach the game through
+  Steam Input, so keep it on and launch the game from Steam.
+- Controllers plugged into the PC itself: if one doesn't respond or shows up
+  twice, Properties → **Controller** → *Disable Steam Input*.
 - Press a button on each controller once if the game hasn't noticed it yet.
   Browsers only expose gamepads after a button press.
 - If you hear no sound, check the `--autoplay-policy` flag. Otherwise press any key once.
@@ -75,6 +82,7 @@ js/level.js     procedural level made of chunk templates
 js/player.js    movement physics: run, jump, wall-jump, slide, grapple
 js/game.js      game states, items, camera/elimination, all rendering
 js/main.js      canvas scaling and the main loop
+android/        Android TV app wrapping the game (see android/README.md)
 ```
 Tuning constants (speed, jump height, hook range) are at the top of `js/player.js`.
 To add a new level piece, add a method to `Level` in `js/level.js` and list it in

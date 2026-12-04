@@ -5,7 +5,9 @@ const game = new Game();
 let scale = 1, ox = 0, oy = 0;
 
 function resize() {
-  const dpr = window.devicePixelRatio || 1;
+  let dpr = window.devicePixelRatio || 1;
+  // TV chips are slow: draw at most 1280 px wide there and let the screen scale it up.
+  if (IS_TV_APP) dpr = Math.min(dpr, 1280 / innerWidth);
   canvas.width = Math.floor(innerWidth * dpr);
   canvas.height = Math.floor(innerHeight * dpr);
   scale = Math.min(canvas.width / VW, canvas.height / VH);

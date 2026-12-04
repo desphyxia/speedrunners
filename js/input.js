@@ -9,6 +9,28 @@ const KB_LAYOUTS = [
 ];
 const SOURCE_LABEL = { kb0: 'Keyboard (WASD)', kb1: 'Keyboard (Arrows)' };
 
+// The Android TV app (android/) adds this to its browser's user agent.
+const IS_TV_APP = /DashDuelTV/.test(navigator.userAgent);
+
+// Controllers forwarded by the TV app. The TV's browser view doesn't pass
+// controllers to the page itself, so the app sends each button and stick
+// change through window.ddPad.native(). Once anything has been forwarded,
+// only forwarded pads count (the Gamepad API copy never sees presses).
+const forwardedPads = [];
+const ddPad = window.ddPad = {
+  native(pad, kind, index, value) {
+    let p = forwardedPads[pad];
+    if (!p) {
+      p = forwardedPads[pad] = { index: pad, id: 'TV controller', connected: true, axes: [0, 0, 0, 0], buttons: [] };
+      for (let i = 0; i < 17; i++) p.buttons.push({ pressed: false, value: 0 });
+    }
+    if (kind === 'b') { p.buttons[index].pressed = value > 0.5; p.buttons[index].value = value; }
+    else p.axes[index] = Math.max(-1, Math.min(1, value));
+  },
+  back: () => false,      // set by the game: remote's Back; false = close the app
+  suspend: () => {},      // set by the game: the app went to the background
+};
+
 class Input {
   constructor() {
     this.keys = new Set();
@@ -29,14 +51,15 @@ class Input {
     this.prev = this.cur;
     this.cur = {};
     this.pads = {};
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pads = forwardedPads.length ? forwardedPads : (navigator.getGamepads ? navigator.getGamepads() : []);
     for (const p of pads) {
       if (!p || !p.connected) continue;
       const id = 'pad' + p.index;
       this.pads[id] = p;
       this.cur[id] = this.readPad(p);
     }
-    KB_LAYOUTS.forEach((l, i) => { this.cur['kb' + i] = this.readKb(l); });
+    // On the TV the remote's arrows and OK arrive as keys: don't let them join as a keyboard player.
+    if (!IS_TV_APP) KB_LAYOUTS.forEach((l, i) => { this.cur['kb' + i] = this.readKb(l); });
     this.tapped.clear();
   }
   readPad(p) {
@@ -76,6 +99,7 @@ class Input {
     if (SOURCE_LABEL[id]) return SOURCE_LABEL[id];
     const p = this.pads[id];
     if (!p) return 'Disconnected';
+    if (p === forwardedPads[p.index]) return 'Controller #' + (p.index + 1);
     let n = p.id.replace(/\(.*?\)/g, '').replace(/\s+/g, ' ').trim();
     if (/054c|sony|wireless controller|dualshock/i.test(p.id)) n = 'PS4 Controller';
     else if (/xinput|xbox/i.test(p.id)) n = 'Controller';
@@ -83,6 +107,10 @@ class Input {
   }
   rumble(id, strong, weak, ms) {
     const p = this.pads[id];
+    if (p && p === forwardedPads[p.index]) {
+      try { if (window.ddTv) window.ddTv.rumble(p.index, ms, Math.max(strong, weak)); } catch (e) { /* ignore */ }
+      return;
+    }
     try {
       if (p && p.vibrationActuator) p.vibrationActuator.playEffect('dual-rumble', { duration: ms, strongMagnitude: strong, weakMagnitude: weak });
     } catch (e) { /* ignore */ }
