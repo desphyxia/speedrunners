@@ -1,6 +1,6 @@
 'use strict';
 const STEP = 1 / 120;
-const SUDDEN_DEATH_AT = 30;
+const SUDDEN_DEATH_AT = 40;
 const FONT = 'system-ui, "Segoe UI", Roboto, Arial, sans-serif';
 
 class Game {
@@ -21,10 +21,9 @@ class Game {
     this.entities = [];
     this.shakeAmt = 0;
     this.realT = 0;
-    this.camX = 0;
     this.timeScale = 1;
     this.acc = 0;
-    this.level = new Level(1234);
+    this.setLobbyLevel();
     this.lobbyRunners = [new Player(0, null), new Player(1, null)];
     this.lobbyRunners.forEach(p => { p.onGround = true; p.vx = RUN; });
     this.tv = IS_TV_APP;
@@ -52,6 +51,7 @@ class Game {
   dust(x, y, n) {
     for (let i = 0; i < n; i++) this.particles.push({ x, y, vx: (Math.random() - 0.5) * 160, vy: -Math.random() * 120, life: 0.4, max: 0.4, color: 'rgba(220,225,255,0.6)', size: 3 + Math.random() * 3, g: 200 });
   }
+  ring(x, y, color) { this.particles.push({ x, y, vx: 0, vy: 0, life: 0.35, max: 0.35, color, g: 0, ring: true }); }
   sparks(x, y, color, n, spd = 300) {
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2, s = Math.random() * spd;
@@ -60,18 +60,32 @@ class Game {
   }
   get versus() { return this.players.length === 2; }
 
-  findAnchor(p) {
+  // What the grappling hook would grab: the best ring in reach, else the ceiling
+  // straight up-and-ahead (steeper while holding ↑). Null if nothing is in reach.
+  findHookTarget(p, up) {
     let best = null, bs = 1e9;
+    const dirx = p.vx > 60 ? 1 : p.vx < -60 ? -1 : p.facing;
     for (const a of this.level.anchors) {
       const dx = a.x - p.cx, dy = a.y - p.cy;
-      if (dx > HOOK_RANGE || dx < -HOOK_RANGE) continue;
-      if (dy > -24 || dx * p.facing < -50) continue;
+      if (dx > HOOK_RANGE || dx < -HOOK_RANGE || dy > -16) continue;
       const d = Math.hypot(dx, dy);
       if (d > HOOK_RANGE) continue;
-      const s = d - dx * p.facing * 0.6;
+      const s = d - dx * dirx * 0.5;
       if (s < bs) { bs = s; best = a; }
     }
-    return best;
+    if (best) return best;
+    const L = this.level;
+    for (const ang of up ? [82, 65] : [60, 75, 45]) {
+      const r = ang * Math.PI / 180, ux = Math.cos(r) * dirx, uy = -Math.sin(r);
+      for (let d = 12; d <= CEIL_HOOK_RANGE; d += 6) {
+        const x = p.cx + ux * d, y = p.cy - 6 + uy * d;
+        if (L.get(Math.floor(x / T), Math.floor(y / T)) === SOLID) {
+          if (d < 50) break;
+          return { x: x - ux * 2, y: y - uy * 2, ceil: true };
+        }
+      }
+    }
+    return null;
   }
 
   rollItem(p) {
@@ -104,8 +118,8 @@ class Game {
     for (const off of [1, 2, 3]) {
       const cx = Math.floor((p.cx + dir * off * T) / T);
       let cy = footRow, k = 0;
-      while (k < 12 && cy < ROWS - 1 && L.get(cx, cy + 1) === EMPTY) { cy++; k++; }
-      if (cy >= ROWS - 1 || L.get(cx, cy) !== EMPTY || L.get(cx, cy + 1) === EMPTY || blocked(cx, cy)) continue;
+      while (k < 12 && L.get(cx, cy + 1) === EMPTY) { cy++; k++; }
+      if (L.get(cx, cy) !== EMPTY || L.get(cx, cy + 1) === EMPTY || blocked(cx, cy)) continue;
       const tiles = [[cx, cy]];
       if (L.get(cx, cy - 1) === EMPTY && !blocked(cx, cy - 1)) tiles.push([cx, cy - 1]);
       for (const [x, y] of tiles) { L.set(x, y, CRATE); L.crates.push({ cx: x, cy: y, t: 12 }); }
@@ -145,11 +159,20 @@ class Game {
   startRound() {
     this.round++;
     this.level = new Level((Math.random() * 1e9) | 0);
+    this.tileCache = new Map();
     this.entities = []; this.particles = [];
-    this.time = 0; this.danger = 0; this.camX = 0; this.timeScale = 1; this.acc = 0;
+    this.time = 0; this.timeScale = 1; this.acc = 0;
     this.goT = 0; this.banner = null; this.leader = this.players[0];
-    this.players.forEach(p => p.spawn(3 * T, FLOOR * T - STAND_H));
-    this.level.ensure(VW * 3);
+    const L = this.level;
+    this.players.forEach(p => {
+      p.spawn(L.spawnX, L.spawnY - STAND_H);
+      p.facing = L.mirrored ? -1 : 1;
+      p.lastDist = Math.max(0, L.distAt(p.cx, p.cy));
+      p.lapStart = 0; p.bestLap = null; p.lastLap = null; p.bestLapNo = 0;
+    });
+    this.cam = { x: L.spawnX, y: L.spawnY, z: 1 };
+    this.look = { x: 0, y: 0 };
+    this.snapCamera();
     this.state = 'countdown'; this.cd = 3; this.lastBeep = 4;
   }
   endRound() {
@@ -165,12 +188,19 @@ class Game {
   }
   eliminate(p) {
     p.alive = false; p.releaseHook();
-    const x = clamp(p.cx, this.camX + 10, this.camX + VW), y = clamp(p.cy, 30, VH - 30);
+    const v = this.view();
+    const x = clamp(p.cx, v.x0 + 10, v.x1 - 10), y = clamp(p.cy, v.y0 + 10, v.y1 - 10);
     for (let i = 0; i < 3; i++) this.sparks(x, y, i ? p.color : '#fff', 30, 600);
     this.shake(14); this.sfx('elim');
     this.input.rumble(p.src, 1, 1, 600);
   }
-  quitToLobby() { this.state = 'lobby'; this.players = []; this.camX = 0; this.level = new Level(1234); this.particles = []; this.entities = []; }
+  quitToLobby() { this.state = 'lobby'; this.players = []; this.setLobbyLevel(); this.particles = []; this.entities = []; }
+  setLobbyLevel() {
+    this.level = new Level((Math.random() * 1e9) | 0);
+    this.tileCache = new Map();
+    this.cam = { x: 0, y: this.level.H * T / 2, z: 1 };
+    this.lobbyT = 0;
+  }
 
   // ---------- per-frame update ----------
   frame(dt) {
@@ -194,8 +224,10 @@ class Game {
   updateLobby(dt) {
     const I = this.input;
     this.joinCd -= dt;
-    this.camX += 70 * dt;
-    this.level.ensure(this.camX + VW * 2);
+    this.lobbyT += dt;
+    const L = this.level, span = Math.max(0, L.W * T - VW);
+    this.cam.x = VW / 2 + span * (0.5 - 0.5 * Math.cos(this.lobbyT * 0.08));
+    this.cam.y = L.H * T / 2;
     this.slots = this.slots.map(s => s && I.connected(s) ? s : null);
     this.lobbyRunners.forEach(p => { p.runPhase += dt * 15; });
     for (const id of I.sources()) {
@@ -238,7 +270,7 @@ class Game {
   playerInput(p) {
     const I = this.input, s = I.state(p.src);
     return {
-      x: s.x, down: s.down || s.slide, jump: s.jump, hook: s.hook, item: s.item,
+      x: s.x, up: s.up, down: s.down || s.slide, jump: s.jump, hook: s.hook, item: s.item,
       jumpP: I.pressed(p.src, 'jump'), hookP: I.pressed(p.src, 'hook'), itemP: I.pressed(p.src, 'item'),
     };
   }
@@ -298,12 +330,10 @@ class Game {
       if (!p.alive) return;
       const inp = first ? inputs[i] : { ...inputs[i], jumpP: false, hookP: false, itemP: false };
       p.update(dt, inp, L, this);
-      if (p.y > ROWS * T + 40) {
-        const ch = L.chunkAt(p.cx), item = p.item;
-        p.spawn(ch.x0 * T + 6, FLOOR * T - STAND_H);
-        p.item = item; p.invuln = 1;
-        this.sfx('land'); this.shake(4);
+      if (p.y > L.H * T + 100 || p.y < -200) { // safety net; the level is closed
+        p.spawn(L.spawnX, L.spawnY - STAND_H); p.lastDist = Math.max(0, L.distAt(p.cx, p.cy));
       }
+      this.trackProgress(p);
     });
 
     // bolts
@@ -327,8 +357,9 @@ class Game {
     this.entities = this.entities.filter(b => b.life > -1);
 
     // item boxes
+    const v = this.view();
     for (const box of L.boxes) {
-      if (box.x < this.camX - 200 || box.x > this.camX + VW + 200) continue;
+      if (box.x < v.x0 - 200 || box.x > v.x1 + 200 || box.y < v.y0 - 200 || box.y > v.y1 + 200) continue;
       for (const p of this.players) {
         box.cd[p.idx] -= dt;
         if (!p.alive || p.item || box.cd[p.idx] > 0) continue;
@@ -345,42 +376,94 @@ class Game {
       c.t -= dt;
       if (c.t <= 0 && L.get(c.cx, c.cy) === CRATE) { L.set(c.cx, c.cy, EMPTY); this.dust(c.cx * T + T / 2, c.cy * T + T / 2, 4); }
     }
-    L.crates = L.crates.filter(c => c.t > 0);
+    L.crates = L.crates.filter(c => c.t > 0 && L.get(c.cx, c.cy) === CRATE);
 
-    // elimination
+    // elimination: anyone completely off screen (any side) is out
     if (this.versus && this.state === 'play') {
-      if (this.time > SUDDEN_DEATH_AT) this.danger = Math.min(VW * 0.5, (this.time - SUDDEN_DEATH_AT) * 14);
-      const kill = this.camX + this.danger;
-      const dead = this.players.filter(p => p.alive && p.x + p.w < kill - 2);
+      const dead = this.players.filter(p => p.alive &&
+        (p.x + p.w < v.x0 - 2 || p.x > v.x1 + 2 || p.y + p.h < v.y0 - 2 || p.y > v.y1 + 2));
       if (dead.length) { dead.forEach(p => this.eliminate(p)); this.endRound(); }
     }
   }
 
+  // Distance along the loop: laps * lap length + distance from the start line.
+  trackProgress(p) {
+    const L = this.level, d = L.distAt(p.cx, p.cy);
+    if (d < 0) return;
+    const half = L.lapLen / 2;
+    if (d < p.lastDist - half) {
+      p.lap++;
+      if (p.lap > p.bestLapNo) {
+        p.bestLapNo = p.lap;
+        const lapT = this.time - p.lapStart;
+        p.lastLap = lapT; p.lapStart = this.time;
+        if (!p.bestLap || lapT < p.bestLap) p.bestLap = lapT;
+        if (!this.versus) this.sfx('pickup');
+      }
+    } else if (d > p.lastDist + half) p.lap--;
+    p.lastDist = d;
+    p.progress = p.lap * L.lapLen + d;
+  }
+
+  // The visible area in world pixels.
+  view() {
+    const c = this.cam, hw = VW / 2 / c.z, hh = VH / 2 / c.z;
+    return { x0: c.x - hw, x1: c.x + hw, y0: c.y - hh, y1: c.y + hh };
+  }
+  // Which way the track goes at a point: the neighbouring direction where the distance grows most.
+  trackDir(px, py) {
+    const L = this.level, d0 = L.distAt(px, py);
+    let best = null, bd = 0;
+    if (d0 < 0) return { x: 0, y: 0 };
+    for (let a = 0; a < 8; a++) {
+      const ux = Math.round(Math.cos(a * Math.PI / 4)), uy = Math.round(Math.sin(a * Math.PI / 4));
+      const d = L.distAt(px + ux * 3 * T, py + uy * 3 * T);
+      if (d < 0) continue;
+      const delta = ((d - d0) % L.lapLen + L.lapLen * 1.5) % L.lapLen - L.lapLen / 2;
+      if (delta > bd) { bd = delta; best = { x: ux, y: uy }; }
+    }
+    if (!best) return { x: 0, y: 0 };
+    const n = Math.hypot(best.x, best.y);
+    return { x: best.x / n, y: best.y / n };
+  }
+  snapCamera() { this.updateCamera(1); }
   updateCamera(dt) {
     const alive = this.players.filter(p => p.alive);
     if (!alive.length) return;
-    const lead = alive.reduce((a, b) => (b.cx > a.cx + 1 ? b : a));
+    const lead = alive.reduce((a, b) => (b.progress > a.progress + 1 ? b : a));
     this.leader = lead;
-    const target = lead.cx - VW * 0.58;
-    this.camX += (target - this.camX) * Math.min(1, dt * 6);
-    this.camX = clamp(this.camX, lead.cx - VW + 120, lead.cx - 140);
-    if (this.camX < 0) this.camX = 0;
-    this.level.ensure(this.camX + VW * 2);
+    // sudden death: the view slowly zooms in
+    const zt = this.versus && this.state === 'play' && this.time > SUDDEN_DEATH_AT ? 1 + Math.min(0.9, (this.time - SUDDEN_DEATH_AT) * 0.025) : this.cam.z;
+    this.cam.z += (zt - this.cam.z) * Math.min(1, dt * 2);
+    const dir = this.trackDir(lead.cx, lead.cy), k = Math.min(1, dt * 2.5);
+    this.look.x += (dir.x * 70 - this.look.x) * k;
+    this.look.y += (dir.y * 50 - this.look.y) * k;
+    const c = this.cam, hw = VW / 2 / c.z, hh = VH / 2 / c.z, f = Math.min(1, dt * 6);
+    c.x += (lead.cx + this.look.x - c.x) * f;
+    c.y += (lead.cy + this.look.y - c.y) * f;
+    // the leader always stays well inside the view
+    c.x = clamp(c.x, lead.cx - hw + 120 / c.z, lead.cx + hw - 120 / c.z);
+    c.y = clamp(c.y, lead.cy - hh + 90 / c.z, lead.cy + hh - 90 / c.z);
+    // don't show beyond the map
+    const L = this.level, mw = L.W * T, mh = L.H * T;
+    c.x = mw <= hw * 2 ? mw / 2 : clamp(c.x, hw, mw - hw);
+    c.y = mh <= hh * 2 ? mh / 2 : clamp(c.y, hh, mh - hh);
   }
 
-  // ======================= RENDERING =======================
   render(ctx) {
     const t = this.realT;
-    const L = this.level;
-    this.drawBackground(ctx, this.camX, L.hue);
+    const L = this.level, c = this.cam, v = this.view();
+    this.drawBackground(ctx, v.x0, v.y0, L);
     ctx.save();
     const sx = (Math.random() - 0.5) * this.shakeAmt, sy = (Math.random() - 0.5) * this.shakeAmt;
-    ctx.translate(Math.round(-this.camX + sx), VIEW_Y + sy);
-    this.drawTiles(ctx, L, t);
-    this.drawAnchors(ctx, L, t);
-    this.drawBoxes(ctx, L, t);
+    ctx.translate(VW / 2 + sx, VH / 2 + sy);
+    ctx.scale(c.z, c.z);
+    ctx.translate(-Math.round(c.x * c.z) / c.z, -Math.round(c.y * c.z) / c.z);
+    this.drawTiles(ctx, L, t, v);
+    this.drawAnchors(ctx, L, t, v);
+    this.drawBoxes(ctx, L, t, v);
     if (this.state !== 'lobby') {
-      for (const p of this.players) if (p.alive) this.drawRope(ctx, p);
+      for (const p of this.players) if (p.alive) this.drawRope(ctx, p, t);
       for (const p of this.players) if (p.alive) this.drawRunner(ctx, p, t);
       if (this.versus && this.leader && this.leader.alive && this.state !== 'countdown') this.drawCrown(ctx, this.leader, t);
       this.drawBolts(ctx);
@@ -398,82 +481,120 @@ class Game {
     if (this.state === 'matchEnd') this.drawMatchEnd(ctx, t);
   }
 
-  drawBackground(ctx, camX, hue) {
-    const bh = (hue + 200) % 360;
-    if (this._bgHue !== bh) {
-      this._bgHue = bh;
+  drawBackground(ctx, camX, camY, L) {
+    const hue = L.hue, bh = (hue + 200) % 360, style = L.bgStyle;
+    const key = bh + ':' + style;
+    if (this._bgKey !== key) {
+      this._bgKey = key;
       this._bg = ctx.createLinearGradient(0, 0, 0, VH);
       this._bg.addColorStop(0, `hsl(${bh},55%,7%)`);
       this._bg.addColorStop(0.7, `hsl(${(bh + 40) % 360},55%,17%)`);
       this._bg.addColorStop(1, `hsl(${(bh + 70) % 360},60%,24%)`);
     }
     ctx.fillStyle = this._bg; ctx.fillRect(0, 0, VW, VH);
-    // stars
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
     for (let i = 0; i < 60; i++) {
-      const x = ((hash(i) * 2000 - camX * 0.05) % VW + VW) % VW, y = hash(i + 99) * 260;
+      const x = ((hash(i) * 2000 - camX * 0.05) % VW + VW) % VW, y = ((hash(i + 99) * 700 - camY * 0.05) % VH + VH) % VH;
       ctx.fillRect(x, y, 1.5, 1.5);
     }
-    const layers = [
-      { p: 0.12, w: 70, min: 120, max: 300, col: `hsl(${bh},35%,12%)`, win: false },
-      { p: 0.3, w: 110, min: 80, max: 240, col: `hsl(${bh},32%,16%)`, win: true },
-    ];
-    layers.forEach((ly, li) => {
-      const off = camX * ly.p, i0 = Math.floor(off / ly.w) - 1, n = Math.ceil(VW / ly.w) + 2;
-      for (let i = i0; i < i0 + n; i++) {
-        const h = ly.min + hash(i * 7 + li * 1000) * (ly.max - ly.min), x = i * ly.w - off;
-        ctx.fillStyle = ly.col;
-        ctx.fillRect(x, VH - h, ly.w - 8, h);
-        if (ly.win) {
-          ctx.fillStyle = `hsla(${(bh + 160) % 360},90%,70%,0.25)`;
-          for (let wy = VH - h + 12; wy < VH - 10; wy += 18)
-            for (let wx = 8; wx < ly.w - 16; wx += 14)
-              if (hash(i * 131 + wy * 7 + wx) < 0.3) ctx.fillRect(x + wx, wy, 6, 8);
-        }
-      }
-    });
-  }
-
-  drawTiles(ctx, L, t) {
-    const c0 = Math.max(0, Math.floor(this.camX / T) - 1), c1 = Math.min(L.cols.length - 1, Math.floor((this.camX + VW) / T) + 1);
-    const h = L.hue;
-    const base = `hsl(${h},24%,17%)`, alt = `hsl(${h},24%,19%)`, edge = `hsl(${h},90%,62%)`, side = `hsla(${h},80%,55%,0.55)`;
-    for (let cx = c0; cx <= c1; cx++) {
-      const col = L.cols[cx];
-      for (let cy = 0; cy < ROWS; cy++) {
-        const k = col[cy];
-        if (k === EMPTY) continue;
-        const x = cx * T, y = cy * T;
-        if (k === CRATE) {
-          ctx.fillStyle = '#8a5a2b'; ctx.fillRect(x + 1, y + 1, T - 2, T - 2);
-          ctx.strokeStyle = '#c98a4a'; ctx.lineWidth = 2; ctx.strokeRect(x + 3, y + 3, T - 6, T - 6);
-          ctx.beginPath(); ctx.moveTo(x + 4, y + 4); ctx.lineTo(x + T - 4, y + T - 4); ctx.moveTo(x + T - 4, y + 4); ctx.lineTo(x + 4, y + T - 4); ctx.stroke();
-          continue;
-        }
-        ctx.fillStyle = (cx + cy) & 1 ? base : alt;
-        ctx.fillRect(x, y, T, T);
-        const up = L.get(cx, cy - 1) === EMPTY, dn = L.get(cx, cy + 1) === EMPTY && cy < ROWS - 1;
-        const lf = L.get(cx - 1, cy) === EMPTY, rt = L.get(cx + 1, cy) === EMPTY;
-        if (up) { ctx.fillStyle = edge; ctx.fillRect(x, y, T, 3); }
-        ctx.fillStyle = side;
-        if (lf) ctx.fillRect(x, y, 2, T);
-        if (rt) ctx.fillRect(x + T - 2, y, 2, T);
-        if (dn) ctx.fillRect(x, y + T - 2, T, 2);
-        if (k === BOOST) {
-          ctx.fillStyle = '#ffe14d'; ctx.fillRect(x, y, T, 4);
-          ctx.fillStyle = `rgba(255,225,77,${0.5 + 0.5 * Math.sin(t * 10)})`;
-          for (let i = 0; i < 2; i++) {
-            const ox = x + 4 + i * 9;
-            ctx.beginPath(); ctx.moveTo(ox, y - 12); ctx.lineTo(ox + 6, y - 7); ctx.lineTo(ox, y - 2); ctx.lineTo(ox + 3, y - 7); ctx.closePath(); ctx.fill();
+    const yOff = -camY * 0.15 + 120;
+    if (style === 1) {
+      // mountains
+      [[0.1, 160, `hsl(${bh},30%,13%)`, 220], [0.25, 110, `hsl(${bh},28%,18%)`, 140]].forEach(([p, w, col, amp], li) => {
+        const off = camX * p, i0 = Math.floor(off / w) - 1, n = Math.ceil(VW / w) + 3;
+        ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(-w, VH);
+        for (let i = i0; i < i0 + n; i++) ctx.lineTo(i * w - off, VH - 40 - hash(i * 13 + li * 77) * amp + yOff * (li + 1) * 0.5);
+        ctx.lineTo(VW + w, VH); ctx.closePath(); ctx.fill();
+      });
+    } else if (style === 2) {
+      // neon grid
+      ctx.strokeStyle = `hsla(${(bh + 160) % 360},90%,60%,0.18)`; ctx.lineWidth = 1;
+      const gs = 60, ox = -(((camX * 0.3) % gs) + gs) % gs, oy = -(((camY * 0.3) % gs) + gs) % gs;
+      ctx.beginPath();
+      for (let x = ox; x < VW; x += gs) { ctx.moveTo(x, 0); ctx.lineTo(x, VH); }
+      for (let y = oy; y < VH; y += gs) { ctx.moveTo(0, y); ctx.lineTo(VW, y); }
+      ctx.stroke();
+    } else {
+      // city
+      const layers = [
+        { p: 0.12, w: 70, min: 120, max: 300, col: `hsl(${bh},35%,12%)`, win: false },
+        { p: 0.3, w: 110, min: 80, max: 240, col: `hsl(${bh},32%,16%)`, win: true },
+      ];
+      layers.forEach((ly, li) => {
+        const off = camX * ly.p, i0 = Math.floor(off / ly.w) - 1, n = Math.ceil(VW / ly.w) + 2;
+        for (let i = i0; i < i0 + n; i++) {
+          const h = ly.min + hash(i * 7 + li * 1000) * (ly.max - ly.min), x = i * ly.w - off, top = VH - h + yOff * (li + 1) * 0.4;
+          ctx.fillStyle = ly.col;
+          ctx.fillRect(x, top, ly.w - 8, VH - top);
+          if (ly.win) {
+            ctx.fillStyle = `hsla(${(bh + 160) % 360},90%,70%,0.25)`;
+            for (let wy = 12; top + wy < VH - 10; wy += 18)
+              for (let wx = 8; wx < ly.w - 16; wx += 14)
+                if (hash(i * 131 + wy * 7 + wx) < 0.3) ctx.fillRect(x + wx, top + wy, 6, 8);
           }
         }
-      }
+      });
     }
   }
 
-  drawAnchors(ctx, L, t) {
+  // The rock is drawn once into cached 16x16-tile images; crates and boost arrows on top.
+  drawTiles(ctx, L, t, v) {
+    const CH = 16, S = CH * T;
+    const i0 = Math.floor(v.x0 / S), i1 = Math.floor(v.x1 / S), j0 = Math.floor(v.y0 / S), j1 = Math.floor(v.y1 / S);
+    for (let j = j0; j <= j1; j++)
+      for (let i = i0; i <= i1; i++) {
+        if (i < 0 || j < 0 || i * CH >= L.W || j * CH >= L.H) continue;
+        const key = j * 1000 + i;
+        let img = this.tileCache.get(key);
+        if (!img) { img = this.renderTileChunk(L, i * CH, j * CH, CH); this.tileCache.set(key, img); }
+        ctx.drawImage(img, i * S, j * S);
+      }
+    for (const b of L.boosts) {
+      const x = b.x * T, y = b.y * T;
+      if (x < v.x0 - T || x > v.x1 || y < v.y0 - T || y > v.y1 + T) continue;
+      const dir = b.t === BOOST_R ? 1 : -1;
+      ctx.fillStyle = `rgba(255,225,77,${0.5 + 0.5 * Math.sin(t * 10)})`;
+      for (let i = 0; i < 2; i++) {
+        const ox = x + T / 2 + (i * 9 - 4) * dir;
+        ctx.beginPath(); ctx.moveTo(ox - 3 * dir, y - 12); ctx.lineTo(ox + 3 * dir, y - 7); ctx.lineTo(ox - 3 * dir, y - 2); ctx.lineTo(ox, y - 7); ctx.closePath(); ctx.fill();
+      }
+    }
+    for (const c of L.crates) {
+      const x = c.cx * T, y = c.cy * T;
+      ctx.fillStyle = '#8a5a2b'; ctx.fillRect(x + 1, y + 1, T - 2, T - 2);
+      ctx.strokeStyle = '#c98a4a'; ctx.lineWidth = 2; ctx.strokeRect(x + 3, y + 3, T - 6, T - 6);
+      ctx.beginPath(); ctx.moveTo(x + 4, y + 4); ctx.lineTo(x + T - 4, y + T - 4); ctx.moveTo(x + T - 4, y + 4); ctx.lineTo(x + 4, y + T - 4); ctx.stroke();
+    }
+  }
+  renderTileChunk(L, x0, y0, CH) {
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = CH * T;
+    const g = cv.getContext('2d'), h = L.hue;
+    const deep = `hsl(${h},20%,9%)`, rock = `hsl(${h},24%,15%)`, rock2 = `hsl(${h},24%,17%)`;
+    const edge = `hsl(${h},90%,62%)`, side = `hsla(${h},80%,55%,0.55)`, speck = `hsla(${h},30%,30%,0.35)`;
+    const solid = (x, y) => { const k = L.get(x, y); return k === SOLID || isBoost(k); };
+    for (let y = y0; y < y0 + CH; y++)
+      for (let x = x0; x < x0 + CH; x++) {
+        if (!solid(x, y)) continue;
+        const px = (x - x0) * T, py = (y - y0) * T;
+        // rock near the track is lighter; deep inside it's dark
+        let near = false;
+        for (let dy = -2; dy <= 2 && !near; dy++) for (let dx = -2; dx <= 2; dx++) if (!solid(x + dx, y + dy)) { near = true; break; }
+        g.fillStyle = near ? ((x + y) & 1 ? rock : rock2) : deep;
+        g.fillRect(px, py, T, T);
+        if (!near && hash(x * 7919 + y * 104729) < 0.08) { g.fillStyle = speck; g.fillRect(px + 6, py + 8, 6, 4); }
+        if (!solid(x, y - 1)) { g.fillStyle = isBoost(L.get(x, y)) ? '#ffe14d' : edge; g.fillRect(px, py, T, 3); }
+        g.fillStyle = side;
+        if (!solid(x - 1, y)) g.fillRect(px, py, 2, T);
+        if (!solid(x + 1, y)) g.fillRect(px + T - 2, py, 2, T);
+        if (!solid(x, y + 1)) g.fillRect(px, py + T - 2, T, 2);
+      }
+    return cv;
+  }
+
+  drawAnchors(ctx, L, t, v) {
     for (const a of L.anchors) {
-      if (a.x < this.camX - 30 || a.x > this.camX + VW + 30) continue;
+      if (a.x < v.x0 - 30 || a.x > v.x1 + 30 || a.y < v.y0 - 30 || a.y > v.y1 + 30) continue;
       const aimed = this.players.find(p => p.alive && p.aim === a);
       ctx.fillStyle = 'rgba(255,255,255,0.08)';
       ctx.beginPath(); ctx.arc(a.x, a.y, 14, 0, Math.PI * 2); ctx.fill();
@@ -485,9 +606,9 @@ class Game {
     }
   }
 
-  drawBoxes(ctx, L, t) {
+  drawBoxes(ctx, L, t, v) {
     for (const b of L.boxes) {
-      if (b.x < this.camX - 30 || b.x > this.camX + VW + 30) continue;
+      if (b.x < v.x0 - 30 || b.x > v.x1 + 30 || b.y < v.y0 - 30 || b.y > v.y1 + 30) continue;
       const ready = this.state === 'lobby' || this.players.some(p => p.alive && b.cd[p.idx] <= 0);
       const y = b.y + Math.sin(t * 3 + b.x) * 3;
       ctx.save(); ctx.translate(b.x, y);
@@ -501,13 +622,17 @@ class Game {
     }
   }
 
-  drawRope(ctx, p) {
+  drawRope(ctx, p, t) {
     if (p.hook) {
       ctx.strokeStyle = p.color; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(p.cx, p.cy - 4); ctx.lineTo(p.hook.x, p.hook.y); ctx.stroke();
-    } else if (p.missT > 0) {
-      ctx.strokeStyle = p.color; ctx.lineWidth = 2; ctx.globalAlpha = p.missT / 0.15;
-      ctx.beginPath(); ctx.moveTo(p.cx, p.cy - 4); ctx.lineTo(p.cx + p.facing * 50, p.cy - 60); ctx.stroke();
+      ctx.fillStyle = p.color; ctx.fillRect(p.hook.x - 3, p.hook.y - 3, 6, 6);
+    } else if (p.aim && p.aim.ceil) {
+      // where the hook would grab right now
+      ctx.globalAlpha = 0.55 + 0.25 * Math.sin(t * 8);
+      ctx.strokeStyle = p.color; ctx.lineWidth = 2;
+      const { x, y } = p.aim;
+      ctx.beginPath(); ctx.moveTo(x - 5, y); ctx.lineTo(x, y - 5); ctx.lineTo(x + 5, y); ctx.lineTo(x, y + 5); ctx.closePath(); ctx.stroke();
       ctx.globalAlpha = 1;
     }
   }
@@ -604,7 +729,13 @@ class Game {
 
   drawParticles(ctx) {
     for (const p of this.particles) {
-      ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
+      const a = clamp(p.life / p.max, 0, 1);
+      ctx.globalAlpha = a;
+      if (p.ring) {
+        ctx.strokeStyle = p.color; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(p.x, p.y, 6 + (1 - a) * 18, 3 + (1 - a) * 5, 0, 0, Math.PI * 2); ctx.stroke();
+        continue;
+      }
       ctx.fillStyle = p.color;
       if (p.streak) ctx.fillRect(p.x, p.y, 18, 1.5);
       else ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
@@ -612,26 +743,32 @@ class Game {
     ctx.globalAlpha = 1;
   }
 
+  // Warn players who are close to an edge of the screen (they're out if they leave it).
   drawDanger(ctx, t) {
     if (!this.versus) return;
-    const g = ctx.createLinearGradient(0, 0, 50, 0);
-    g.addColorStop(0, 'rgba(255,40,80,0.35)'); g.addColorStop(1, 'rgba(255,40,80,0)');
-    ctx.fillStyle = g; ctx.fillRect(this.danger, 0, 50, VH);
-    if (this.danger > 0) {
-      ctx.fillStyle = 'rgba(120,0,30,0.55)'; ctx.fillRect(0, 0, this.danger, VH);
-      ctx.fillStyle = `rgba(255,60,90,${0.7 + 0.3 * Math.sin(t * 12)})`; ctx.fillRect(this.danger - 3, 0, 3, VH);
+    const c = this.cam;
+    if (c.z > 1.01) {
+      ctx.strokeStyle = `rgba(255,60,90,${0.5 + 0.3 * Math.sin(t * 8)})`; ctx.lineWidth = 6;
+      ctx.strokeRect(3, 3, VW - 6, VH - 6);
     }
+    if (this.state !== 'play') return;
     for (const p of this.players) {
       if (!p.alive) continue;
-      const sx = p.x - this.camX - this.danger;
-      if (sx < 140 && this.state === 'play') {
-        const a = (1 - sx / 140) * (0.6 + 0.4 * Math.sin(t * 18));
-        ctx.globalAlpha = clamp(a, 0, 1);
-        ctx.fillStyle = p.color;
-        const y = p.cy + VIEW_Y, x = this.danger + 8;
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 16, y - 12); ctx.lineTo(x + 16, y + 12); ctx.closePath(); ctx.fill();
-        ctx.globalAlpha = 1;
-      }
+      const sx = (p.cx - c.x) * c.z + VW / 2, sy = (p.cy - c.y) * c.z + VH / 2;
+      const dl = sx, dr = VW - sx, du = sy, dd = VH - sy, m = Math.min(dl, dr, du, dd);
+      if (m > 110) continue;
+      ctx.globalAlpha = clamp((1 - m / 110) * (0.6 + 0.4 * Math.sin(t * 18)), 0, 1);
+      ctx.fillStyle = p.color;
+      ctx.save();
+      let x, y, ang;
+      if (m === dl) { x = 10; y = sy; ang = Math.PI; }
+      else if (m === dr) { x = VW - 10; y = sy; ang = 0; }
+      else if (m === du) { x = sx; y = 10; ang = -Math.PI / 2; }
+      else { x = sx; y = VH - 10; ang = Math.PI / 2; }
+      ctx.translate(clamp(x, 10, VW - 10), clamp(y, 10, VH - 10)); ctx.rotate(ang);
+      ctx.beginPath(); ctx.moveTo(4, 0); ctx.lineTo(-12, -12); ctx.lineTo(-12, 12); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      ctx.globalAlpha = 1;
     }
   }
 
@@ -660,14 +797,16 @@ class Game {
     if (this.versus) {
       ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.font = `700 14px ${FONT}`;
       ctx.fillText(`ROUND ${this.round}  ·  FIRST TO ${this.target}`, VW / 2, 14);
-      if (this.danger > 0 && this.state === 'play') {
+      if (this.cam.z > 1.01 && this.state === 'play') {
         ctx.fillStyle = `rgba(255,70,100,${0.6 + 0.4 * Math.sin(t * 8)})`; ctx.font = `900 22px ${FONT}`;
         ctx.fillText('SUDDEN DEATH', VW / 2, 38);
       }
     } else {
       const p = this.players[0];
       ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.font = `800 16px ${FONT}`;
-      ctx.fillText(`PRACTICE  ·  ${Math.floor(p.cx / 32)} m  ·  ${this.time.toFixed(1)} s`, VW / 2, 18);
+      const cur = this.time - (p.lapStart || 0);
+      ctx.fillText(`PRACTICE  ·  LAP ${Math.max(1, p.bestLapNo + 1)}  ·  ${cur.toFixed(1)} s` +
+        (p.lastLap ? `  ·  last ${p.lastLap.toFixed(1)} s` : '') + (p.bestLap ? `  ·  best ${p.bestLap.toFixed(1)} s` : ''), VW / 2, 18);
     }
   }
 
@@ -743,7 +882,7 @@ class Game {
       ctx.globalAlpha = 1;
     }
     ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.font = `600 14px ${FONT}`;
-    ctx.fillText('✕ Jump / wall-jump    R1 Grapple (hold)    ↓ or ○ Slide    □ Use item    OPTIONS Pause', VW / 2, 488);
+    ctx.fillText('✕ Jump (twice: double jump, on a wall: wall-jump)    R1 hold: grapple (↑ reel in)    ↓ or ○ Slide    □ Item', VW / 2, 488);
     ctx.fillText(this.tv
       ? `□ toggle music (${this.audio.musicOn ? 'on' : 'off'})    ·    Remote's Back exits`
       : `□ toggle music (${this.audio.musicOn ? 'on' : 'off'})    ·    Keyboard: WASD+Space/F/G  or  Arrows+K/L/J, Enter`, VW / 2, 512);

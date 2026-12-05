@@ -53,6 +53,7 @@ class Sfx {
   }
 
   jump()   { this.tone(380, 0.12, 'square', 0.08, 760); }
+  doubleJump() { this.tone(560, 0.1, 'square', 0.07, 1100); }
   wallJump() { this.tone(520, 0.12, 'square', 0.08, 980); }
   land()   { this.noise(0.06, 0.12, 500); }
   slide()  { this.noise(0.25, 0.08, 2500); }

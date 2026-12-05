@@ -1,13 +1,11 @@
 'use strict';
 // World constants (virtual resolution 960x540, scaled to the screen)
 const T = 24;          // tile size in px
-const ROWS = 22;       // level height in tiles
-const FLOOR = 18;      // default floor row
 const VW = 960, VH = 540;
-const VIEW_Y = (VH - ROWS * T) / 2;
 
-// Tile types
-const EMPTY = 0, SOLID = 1, BOOST = 2, CRATE = 3;
+// Tile types. Boost pads push right (BOOST_R) or left (BOOST_L).
+const EMPTY = 0, SOLID = 1, BOOST_R = 2, CRATE = 3, BOOST_L = 4;
+const isBoost = t => t === BOOST_R || t === BOOST_L;
 
 function mulberry32(a) {
   return function () {
