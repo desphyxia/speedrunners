@@ -1,8 +1,9 @@
 # Dash Duel
 
-A 2-player couch racing platformer. Race through an endless, randomly generated
-neon city. The camera follows whoever is in front. Fall off the left edge of the
-screen and you lose the round. First to N points wins.
+A 2-player couch racing platformer. Race laps around a randomly generated, closed
+loop track: run along the bottom, climb up, race back along the top and drop down
+to the start line again. The camera follows whoever is in front. Fall behind until
+you're off any edge of the screen and you lose the round. First to N points wins.
 
 Plain HTML5 + JavaScript. No install, no build step, no internet needed.
 Open `index.html` in Chrome or Edge, or play it online at
@@ -13,8 +14,8 @@ https://desphyxia.github.io/speedrunners/ (connect the controllers first).
 | Button | Action |
 | --- | --- |
 | Left stick / D-pad | Run |
-| ✕ | Jump (hold for higher). Press while touching a wall to wall-jump |
-| R1 / R2 / L1 / L2 (hold) | Grappling hook. Auto-aims at the nearest ring ahead of you. Release to let go |
+| ✕ | Jump (hold for higher). Press again in the air to double jump. In the air against a wall: wall-jump (on the floor ✕ always jumps straight up) |
+| R1 / R2 / L1 / L2 (hold) | Grappling hook. Grabs the nearest ring, or else the ceiling ahead of you (a small diamond shows where). Hold ↑ to reel in and climb, ↓ to let out. Release (or press ✕) to let go |
 | ↓ or ○ | Slide (keeps your speed, fits through low tunnels) |
 | □ / △ | Use item |
 | OPTIONS | Start match / pause |
@@ -34,10 +35,15 @@ P2 arrow keys + `K` jump, `L` hook, `J` item. `Enter` start/pause, `Esc` back,
 
 The player in the lead tends to get crates. The player behind tends to get bolts and turbo.
 
-### Level pieces
-Yellow boost pads, gaps, platform hops, wall-jump chimneys, slide tunnels,
-grapple pits and long grapple-swing ceilings. After 30 seconds **sudden death**
-starts: a red wall creeps in from the left and shrinks the screen until someone drops out.
+### Tracks
+Every round is a new looping track, sometimes mirrored, in one of three themes.
+Its lower route has hurdles, walls, trenches, slide tunnels, low ceilings, boost
+pads, platforms and grapple swings. The climbs between floors are wall-jump chimneys,
+ledges, stairs or grapple shafts. The way back along the top has drops of its own.
+The level is sealed rock all around, so nobody can fall out of it.
+
+After 40 seconds **sudden death** starts: the camera slowly zooms in until
+someone drops off the screen. In solo practice the HUD shows laps and lap times.
 
 ## Playing on a Google TV / Android TV (no PC)
 
@@ -79,12 +85,11 @@ index.html      entry point
 js/util.js      constants, RNG, math helpers
 js/audio.js     synthesized sound effects + music (WebAudio, no files)
 js/input.js     gamepads + keyboard as unified input sources
-js/level.js     procedural level made of chunk templates
+js/level.js     procedural loop track (carved routes + shafts + decorations)
 js/player.js    movement physics: run, jump, wall-jump, slide, grapple
 js/game.js      game states, items, camera/elimination, all rendering
 js/main.js      canvas scaling and the main loop
 android/        Android TV app wrapping the game (see android/README.md)
 ```
 Tuning constants (speed, jump height, hook range) are at the top of `js/player.js`.
-To add a new level piece, add a method to `Level` in `js/level.js` and list it in
-the `table` in `genChunk()`.
+To add a new level piece, add a case to `decorateLeg()` (or `decorateShaft()`) in `js/level.js`.

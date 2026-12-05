@@ -1,8 +1,9 @@
 'use strict';
-const RUN = 330, JUMP_V = 640, WJ_X = 370, WJ_Y = 600;
+const RUN = 330, JUMP_V = 640, AIR_JUMP_V = 560, WJ_X = 370, WJ_Y = 600;
 const PW = 14, STAND_H = 34, SLIDE_H = 18, CRAWL = 110;
-const HOOK_RANGE = 280, ROPE_MIN = 56, BOOST_V = 640;
+const HOOK_RANGE = 340, CEIL_HOOK_RANGE = 300, ROPE_MIN = 40, ROPE_MAX = 380, BOOST_V = 640;
 const G_HOLD = 1900, G_FALL = 3000, MAX_FALL = 950;
+const STEP_UP = 9; // px: small ledges are stepped up automatically
 
 const CHARACTERS = [
   { name: 'VOLT', color: '#36e2ff', color2: '#1f6bff' },
@@ -22,7 +23,8 @@ class Player {
     this.onGround = false; this.sliding = false; this.hook = null; this.ropeLen = 0; this.aim = null;
     this.stun = 0; this.turbo = 0; this.invuln = 0; this.coyote = 0; this.jumpBuf = 0;
     this.wall = 0; this.facing = 1; this.alive = true; this.runPhase = 0; this.trail = [];
-    this.item = null; this.missT = 0;
+    this.item = null; this.airT = 0; this.airJumps = 1; this.wallJumpT = 9; this.hookLock = false;
+    this.lap = 0; this.lastDist = 0; this.progress = 0;
   }
   get cx() { return this.x + this.w / 2; }
   get cy() { return this.y + this.h / 2; }
@@ -54,16 +56,25 @@ class Player {
   }
 
   moveX(level, dx, game) {
+    if (dx === 0) return;
     this.x += dx;
     const y0 = Math.floor(this.y / T), y1 = Math.floor((this.y + this.h - 0.01) / T);
     const c = dx > 0 ? Math.floor((this.x + this.w - 0.01) / T) : Math.floor(this.x / T);
-    if (dx === 0) return;
     const fast = Math.abs(this.vx) > 270;
-    let smashed = false;
+    let smashed = false, blockTop = null;
     for (let r = y0; r <= y1; r++) {
       const t = level.get(c, r);
       if (t === EMPTY) continue;
       if (t === CRATE && fast) { game.breakCrate(c, r); smashed = true; continue; }
+      if (blockTop === null) blockTop = r * T;
+    }
+    if (blockTop !== null) {
+      // Step up small ledges (only the feet are blocked and there's room above).
+      const rise = this.y + this.h - blockTop;
+      if (this.onGround && rise > 0 && rise <= STEP_UP && !this.hits(level, this.x, blockTop - this.h, this.w, this.h)) {
+        this.y = blockTop - this.h;
+        return;
+      }
       this.x = dx > 0 ? c * T - this.w : (c + 1) * T;
       this.vx = 0;
       return;
@@ -84,6 +95,14 @@ class Player {
     return false;
   }
 
+  attachHook(target, game) {
+    this.hook = target;
+    this.ropeLen = clamp(Math.hypot(this.cx - target.x, this.cy - target.y), ROPE_MIN, ROPE_MAX);
+    this.airJumps = 1;
+    this.sliding && this.tryStand(game.level);
+    game.sfx('hook');
+  }
+
   update(dt, inp, level, game) {
     const ctrl = this.stun <= 0;
     const ix = ctrl ? inp.x : 0;
@@ -91,11 +110,12 @@ class Player {
     if (this.stun > 0) this.stun -= dt;
     if (this.turbo > 0) this.turbo -= dt;
     if (this.invuln > 0) this.invuln -= dt;
-    if (this.missT > 0) this.missT -= dt;
+    this.wallJumpT += dt;
     const maxRun = RUN * (this.turbo > 0 ? 1.4 : 1);
 
     if (ctrl && inp.jumpP) this.jumpBuf = 0.12; else this.jumpBuf -= dt;
-    this.coyote = this.onGround ? 0.1 : this.coyote - dt;
+    if (this.onGround) { this.coyote = 0.1; this.airT = 0; this.airJumps = 1; }
+    else { this.coyote -= dt; this.airT += dt; }
 
     // --- slide ---
     if (this.onGround && down && !this.sliding && !this.hook) {
@@ -107,7 +127,7 @@ class Player {
 
     // --- horizontal movement ---
     if (this.hook) {
-      this.vx += ix * 550 * dt;
+      this.vx += ix * 700 * dt;
     } else if (this.sliding) {
       if (this.onGround) this.vx = approach(this.vx, 0, 230 * dt);
       if (ix && Math.abs(this.vx) < CRAWL) this.vx = ix * CRAWL;
@@ -125,10 +145,18 @@ class Player {
     }
 
     // --- jumping ---
+    // Ground (or just left it) -> normal jump. In the air, touching a wall -> wall jump,
+    // but only once properly airborne: not on/near the floor, and not while still
+    // rising fast from a jump (pressing again then is a double jump, straight up).
+    // Otherwise -> double jump.
     if (this.jumpBuf > 0) {
+      const w = this.wallContact(level);
+      const nearFloor = this.hits(level, this.x, this.y + this.h, this.w, 6);
+      const canWallJump = w && !this.onGround && !nearFloor && this.airT > 0.1 && (this.vy > -250 || this.wallJumpT < 0.45);
       if (this.hook) {
         this.releaseHook();
-        this.vy = Math.min(this.vy, -420);
+        this.hookLock = true;
+        this.vy = Math.min(this.vy, -480);
         this.jumpBuf = 0;
         game.sfx('jump');
       } else if (this.onGround || this.coyote > 0) {
@@ -136,12 +164,15 @@ class Player {
           this.vy = -JUMP_V; this.onGround = false; this.coyote = 0; this.jumpBuf = 0;
           game.sfx('jump'); game.dust(this.cx, this.y + this.h, 5);
         }
-      } else {
-        const w = this.wallContact(level);
-        if (w) {
-          this.vx = -w * WJ_X; this.vy = -WJ_Y; this.facing = -w; this.jumpBuf = 0;
-          game.sfx('wallJump'); game.dust(w > 0 ? this.x + this.w : this.x, this.cy, 4);
-        }
+      } else if (canWallJump) {
+        this.vx = -w * WJ_X; this.vy = -WJ_Y; this.facing = -w; this.jumpBuf = 0;
+        this.wallJumpT = 0; this.airJumps = 1;
+        game.sfx('wallJump'); game.dust(w > 0 ? this.x + this.w : this.x, this.cy, 4);
+      } else if (this.airJumps > 0) {
+        this.airJumps--;
+        this.vy = -AIR_JUMP_V; this.jumpBuf = 0;
+        if (ix) this.vx = ix * Math.max(Math.abs(this.vx), RUN * 0.8);
+        game.sfx('doubleJump'); game.ring(this.cx, this.y + this.h, this.color);
       }
     }
 
@@ -154,36 +185,38 @@ class Player {
     }
     if (this.vy > MAX_FALL) this.vy = MAX_FALL;
 
-    // --- grappling hook ---
-    this.aim = this.hook ? null : game.findAnchor(this);
-    if (ctrl && inp.hookP && !this.hook) {
-      if (this.aim && this.tryStand(level)) {
-        this.hook = this.aim;
-        this.ropeLen = Math.max(ROPE_MIN, Math.hypot(this.cx - this.hook.x, this.cy - this.hook.y));
-        game.sfx('hook');
-      } else { this.missT = 0.15; game.sfx('miss'); }
-    }
+    // --- grappling hook: hold the button and it grabs the first ring or ceiling in reach ---
+    if (!inp.hook) this.hookLock = false;
+    this.aim = this.hook ? null : game.findHookTarget(this, ctrl && inp.up);
+    if (ctrl && inp.hook && !this.hook && !this.hookLock && this.aim) this.attachHook(this.aim, game);
     if (this.hook && (!inp.hook || !ctrl)) this.releaseHook();
+    if (this.hook) {
+      // ↑ reels in, ↓ lets out; it also pulls in slowly by itself
+      const reel = ctrl && inp.up ? 300 : ctrl && inp.down ? -160 : 70;
+      this.ropeLen = clamp(this.ropeLen - reel * dt, ROPE_MIN, ROPE_MAX);
+    }
 
     // --- integrate with collisions (sub-stepped) ---
     const wasGround = this.onGround, fallSpeed = this.vy;
-    this.onGround = false;
     const steps = Math.max(1, Math.ceil(Math.max(Math.abs(this.vx), Math.abs(this.vy)) * dt / 6));
+    let landed = false;
     for (let i = 0; i < steps; i++) {
       this.moveX(level, this.vx * dt / steps, game);
-      if (this.moveY(level, this.vy * dt / steps)) this.onGround = true;
+      if (this.moveY(level, this.vy * dt / steps)) landed = true;
     }
-    if (!this.onGround && this.vy >= 0 && this.hits(level, this.x, this.y + this.h, this.w, 1)) this.onGround = true;
+    this.onGround = landed || (this.vy >= 0 && this.hits(level, this.x, this.y + this.h, this.w, 1));
 
     // rope constraint: keep within rope length, remove outward velocity
     if (this.hook) {
-      this.ropeLen = Math.max(ROPE_MIN, this.ropeLen - 90 * dt);
       const dx = this.cx - this.hook.x, dy = this.cy - this.hook.y, d = Math.hypot(dx, dy);
       if (d > this.ropeLen) {
         const nx = dx / d, ny = dy / d;
         const tx = this.hook.x + nx * this.ropeLen - this.w / 2, ty = this.hook.y + ny * this.ropeLen - this.h / 2;
-        this.moveX(level, tx - this.x, game);
-        if (this.moveY(level, ty - this.y)) this.onGround = true;
+        const ddx = tx - this.x, ddy = ty - this.y, n = Math.max(1, Math.ceil(Math.max(Math.abs(ddx), Math.abs(ddy)) / 6));
+        for (let i = 0; i < n; i++) {
+          this.moveX(level, ddx / n, game);
+          if (this.moveY(level, ddy / n)) this.onGround = true;
+        }
         const vr = this.vx * nx + this.vy * ny;
         if (vr > 0) { this.vx -= vr * nx; this.vy -= vr * ny; }
       }
@@ -195,9 +228,13 @@ class Player {
     if (this.onGround) {
       const r = Math.floor((this.y + this.h + 1) / T);
       const a = level.get(Math.floor(this.x / T), r), b = level.get(Math.floor((this.x + this.w - 0.01) / T), r);
-      if ((a === BOOST || b === BOOST) && this.vx < BOOST_V) {
-        this.vx = BOOST_V; this.facing = 1;
-        game.sfx('boost'); game.sparks(this.cx, this.y + this.h, '#ffe14d', 10);
+      const pad = isBoost(a) ? a : isBoost(b) ? b : 0;
+      if (pad) {
+        const dir = pad === BOOST_R ? 1 : -1;
+        if (this.vx * dir < BOOST_V) {
+          this.vx = dir * BOOST_V; this.facing = dir;
+          game.sfx('boost'); game.sparks(this.cx, this.y + this.h, '#ffe14d', 10);
+        }
       }
     }
 

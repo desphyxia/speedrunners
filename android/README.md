@@ -27,7 +27,8 @@ Duel first (that build was signed with a different key, see Signing below).
 
 ## Controls
 
-Same as on PC: ✕ jump / wall-jump, R1 (or L1) hold to grapple, ↓ or ○ slide,
+Same as on PC: ✕ jump / double jump / wall-jump, R1 (or L1) hold to grapple
+(↑ reels in), ↓ or ○ slide,
 □ item, OPTIONS start / pause. Each player presses ✕ in the lobby to join.
 
 The TV remote's **Back** goes one step back: race → pause → lobby → closes the
